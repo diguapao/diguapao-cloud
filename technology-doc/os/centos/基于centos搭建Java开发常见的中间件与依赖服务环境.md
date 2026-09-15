@@ -1284,7 +1284,8 @@ sudo chmod -R 755 /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log
 sudo systemctl daemon-reload
 #设置开机启动并启动服务，然后查看服务状态（Active: failed 没所谓）
 sudo systemctl enable xxl_job_admin     && sudo systemctl restart xxl_job_admin     && sudo systemctl status xxl_job_admin
-sudo systemctl enable xxl_job_executor  && sudo systemctl restart xxl_job_executor  && sudo systemctl status xxl_job_executor
+# 执行器示例(可选)
+#sudo systemctl enable xxl_job_executor  && sudo systemctl restart xxl_job_executor  && sudo systemctl status xxl_job_executor
 
 #如果启不来，则可手动启动
 cd /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin                                                && nohup /usr/local/maven/apache-maven-3.9.9/bin/mvn spring-boot:run -Dspring-boot.run.arguments=--spring.profiles.active=prod > /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log 2>&1 &
@@ -1738,6 +1739,11 @@ EOF
 
 chmod +x /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh
 
+```
+
+#### 操作
+
+```shell
 # 操作
 /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh start    # 启动 namesrv、broker、proxy
 /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh status   # 查看组件进程状态
@@ -1749,7 +1755,7 @@ tail -n 100 /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/logs/proxy/output
 
 ```
 
-### 杀死进程
+#### 杀死进程
 
 ```shell
 
