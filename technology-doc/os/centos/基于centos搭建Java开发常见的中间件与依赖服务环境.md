@@ -749,6 +749,71 @@ redis-cli -c -h 192.168.11.66 -p 6379 -a redis CLUSTER SLOTS
 redis-cli -c -h 192.168.11.66 -p 6379 -a redis CLUSTER INFO
 ```
 
+### 增加宣告代理地址
+
+每个redis节点的配置文件都需要增加如下配置：
+
+```shell
+
+#例如节点 6382
+port 6382 #已存在可忽略
+cluster-announce-ip 192.168.0.9
+cluster-announce-port 6382
+cluster-announce-bus-port 16382
+
+# 每个节点都加好后执行关闭服务在指定配置启动
+redis-cli -h 127.0.0.1 -p 6379 -a redis shutdown
+redis-server /usr/local/redis/redis-7.0.2/redis.conf
+
+redis-cli -h 127.0.0.1 -p 6380 -a redis shutdown
+redis-server /usr/local/redis/redis-7.0.2-node2/redis.conf
+
+redis-cli -h 127.0.0.1 -p 6381 -a redis shutdown
+redis-server /usr/local/redis/redis-7.0.2-node3/redis.conf
+
+redis-cli -h 127.0.0.1 -p 6382 -a redis shutdown
+redis-server /usr/local/redis/redis-7.0.2-node4/redis.conf
+
+redis-cli -h 127.0.0.1 -p 6383 -a redis shutdown
+redis-server /usr/local/redis/redis-7.0.2-node5/redis.conf
+
+redis-cli -h 127.0.0.1 -p 6384 -a redis shutdown
+redis-server /usr/local/redis/redis-7.0.2-node6/redis.conf
+
+
+# 刷新集群状态
+redis-cli -h 127.0.0.1 -p 6379 -a redis cluster nodes
+redis-cli -h 127.0.0.1 -p 6380 -a redis cluster nodes
+redis-cli -h 127.0.0.1 -p 6381 -a redis cluster nodes
+redis-cli -h 127.0.0.1 -p 6382 -a redis cluster nodes
+redis-cli -h 127.0.0.1 -p 6383 -a redis cluster nodes
+redis-cli -h 127.0.0.1 -p 6384 -a redis cluster nodes
+
+# 检查宣告代理地址连通性，全ok说明宣告代理地址配置成功，不行的话就多重启几次每个节点
+for p in 16379 16380 16381 16382 16383 16384; do
+  echo "### $p"
+  timeout 2 bash -c "cat < /dev/null > /dev/tcp/192.168.0.9/$p" && echo ok || echo fail
+done
+
+# 检查进程
+ps -ef | grep '[r]edis-server'
+# 查看宣告代理地址
+redis-cli -h 127.0.0.1 -p 6379 -a redis cluster nodes | awk '{print $2,$3,$8}'
+#出现如下结果说明成功
+[root@javaevn ~]# redis-cli -h 127.0.0.1 -p 6379 -a redis cluster nodes | awk '{print $2,$3,$8}'
+Warning: Using a password with '-a' or '-u' option on the command line interface may not be safe.
+192.168.0.9:6383@16383 slave connected
+192.168.0.9:6379@16379 myself,slave connected
+192.168.0.9:6381@16381 master connected
+192.168.0.9:6380@16380 slave connected
+192.168.0.9:6382@16382 master connected
+192.168.0.9:6384@16384 master connected
+
+redis-cli -h 127.0.0.1 -p 6379 -a redis cluster info | grep cluster_state
+redis-cli -h 127.0.0.1 -p 6379 -a redis cluster nodes
+
+```
+
 ### 测试集群
 
 #### 基本读写
@@ -833,6 +898,8 @@ EOF
 python /usr/local/redis/test/load_balanc.py
 ```
 
+#### 查数据分布和进程节点
+
 ```shell
 # 检查数据分布
 redis-cli -c -h 192.168.11.66 -p 6379 -a redis CLUSTER COUNTKEYSINSLOT 0
@@ -841,6 +908,12 @@ redis-cli -c -h 192.168.11.66 -p 6380 -a redis CLUSTER COUNTKEYSINSLOT 10922
 redis-cli -c -h 192.168.11.66 -p 6381 -a redis CLUSTER COUNTKEYSINSLOT 16383
 # 清空测试数据（需要连接到主节点）
 redis-cli -h 192.168.11.66 -p 6384 -a redis FLUSHALL
+
+# 查看集群节点
+redis-cli -h 127.0.0.1 -p 6379 -a 'redis' cluster nodes
+# 或者
+ps -ef | grep '[r]edis-server'
+
 ```
 
 ### 删除集群
