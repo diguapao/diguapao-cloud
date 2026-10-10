@@ -23,7 +23,7 @@ git config user.email
 # 进入特定的 Git 仓库目录
 cd /d/work/rjgf/project/SmartCenter
 # 设置局部作者
-git config user.name "DiGuaPao"
+git config user.name "lipiao"
 # 验证局部作者
 git config user.name
 ```

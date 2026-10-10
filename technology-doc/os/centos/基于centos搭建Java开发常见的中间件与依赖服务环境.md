@@ -763,21 +763,17 @@ cluster-announce-bus-port 16382
 
 # 每个节点都加好后执行关闭服务在指定配置启动
 redis-cli -h 127.0.0.1 -p 6379 -a redis shutdown
-redis-server /usr/local/redis/redis-7.0.2/redis.conf
-
 redis-cli -h 127.0.0.1 -p 6380 -a redis shutdown
-redis-server /usr/local/redis/redis-7.0.2-node2/redis.conf
-
 redis-cli -h 127.0.0.1 -p 6381 -a redis shutdown
-redis-server /usr/local/redis/redis-7.0.2-node3/redis.conf
-
 redis-cli -h 127.0.0.1 -p 6382 -a redis shutdown
-redis-server /usr/local/redis/redis-7.0.2-node4/redis.conf
-
 redis-cli -h 127.0.0.1 -p 6383 -a redis shutdown
-redis-server /usr/local/redis/redis-7.0.2-node5/redis.conf
-
 redis-cli -h 127.0.0.1 -p 6384 -a redis shutdown
+
+redis-server /usr/local/redis/redis-7.0.2/redis.conf
+redis-server /usr/local/redis/redis-7.0.2-node2/redis.conf
+redis-server /usr/local/redis/redis-7.0.2-node3/redis.conf
+redis-server /usr/local/redis/redis-7.0.2-node4/redis.conf
+redis-server /usr/local/redis/redis-7.0.2-node5/redis.conf
 redis-server /usr/local/redis/redis-7.0.2-node6/redis.conf
 
 
@@ -1366,6 +1362,14 @@ cd /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin && nohup /usr/local/maven/apach
 #cd /usr/local/xxljob/xxl-job-2.4.1/xxl-job-executor-samples/xxl-job-executor-sample-springboot  && nohup /usr/local/maven/apache-maven-3.9.9/bin/mvn spring-boot:run -Dspring-boot.run.arguments=--spring.profiles.active=prod > /usr/local/xxljob/xxl-job-2.4.1/xxl-job-executor-samples/xxl-job-executor-sample-springboot/output.log 2>&1 &
 # 检查端口是否监听
 ss -tuln | grep -E ':(9876|10909|10911|10912|18080|18180|18081 9997 9998)\b'
+
+# 杀死进程
+lsof -tiTCP:9998 -sTCP:LISTEN | xargs -r kill -TERM 
+# 或
+sudo fuser -k -TERM 9998/tcp
+lsof -tiTCP:9997 -sTCP:LISTEN | xargs -r kill -TERM
+# 或
+sudo fuser -k -TERM 9997/tcp
 
 #查看日志
 tail /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log -f -n 500
