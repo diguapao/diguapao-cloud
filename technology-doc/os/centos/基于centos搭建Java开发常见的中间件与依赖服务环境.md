@@ -145,6 +145,8 @@ sudo systemctl stop firewalld && sudo systemctl disable firewalld
 
 #确保您的防火墙允许TCP端口3306上的流量
 sudo ss -tulnp | grep 3306
+#多个端口进程查看
+ss -tuln | grep -E ':(9876|10909|10911|10912|18080|18180|18081|9997|9998)\b'
 
 # 验证远程连接
 mysql -uroot -proot -h 192.168.11.66 -P 3306
@@ -747,6 +749,7 @@ redis-cli --cluster add-node 192.168.11.66:6381 192.168.11.66:6379 --cluster-sla
 redis-cli -c -h 192.168.11.66 -p 6379 -a redis CLUSTER SLOTS
 # 查找未分配的哈希槽
 redis-cli -c -h 192.168.11.66 -p 6379 -a redis CLUSTER INFO
+redis-cli -c -h 192.168.11.66 -p 6379 -a redis CLUSTER NODES
 ```
 
 ### 测试集群
@@ -1051,6 +1054,32 @@ e8d317994907ddaa5b6289e60f9561731d9a7b24 192.168.11.66:6379@16379 myself,master 
 - 192.168.11.66:6383 对应主节点 6381
 
 ！！！ Redis 官方建议在生产环境中使用至少 6 个节点（3 主 3 从）来构建集群。
+
+
+### 集群访问IP
+```shell
+
+# 每个集群节点的 cluster-announce-ip 只能填写一个 IP，电脑ip变了更换这个ip
+# 192.168.0.9 是要替换的目标ip，192.168.11.66 是新IP
+find /usr/local/redis/redis-7.0.2*/ -maxdepth 1 -type f \( -name redis.conf -o -name nodes.conf -o -name node.conf \) -exec sed -E -i".bak.$(date +%Y%m%d-%H%M%S)" \
+  -e 's/^([[:space:]]*cluster-announce-ip[[:space:]]+)192\.168\.0\.9([[:space:]]|$)/\1''192.168.11.66\2/' \
+  -e 's/^([[:xdigit:]]{40}[[:space:]]+)192\.168\.0\.9:/\1''192.168.11.66:/' {} +
+# 然后重启集群测试
+redis-cli -c -h 192.168.0.9   -p 6380 -a redis --askpass CLUSTER INFO
+# 这个必须能成功才算改好
+redis-cli -c -h 192.168.11.66 -p 6380 -a redis --askpass CLUSTER INFO
+
+```
+
+### 重启集群
+```shell
+systemctl restart redis     && systemctl status redis
+systemctl restart redis6380 && systemctl status redis6380
+systemctl restart redis6381 && systemctl status redis6381
+systemctl restart redis6382 && systemctl status redis6382
+systemctl restart redis6383 && systemctl status redis6383
+systemctl restart redis6384 && systemctl status redis6384
+```
 
 ## 部署 Openjdk8
 

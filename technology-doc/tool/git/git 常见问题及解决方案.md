@@ -14,7 +14,7 @@ cd /d/work/rjgf/project/SmartCenter
 # 设置局部邮箱
 git config user.email "wukong@163.com"
 # 验证局部设置
-git config user.email
+git config user.email 13984468001@163.com
 ```
 # 设置项目作者
 
@@ -24,7 +24,7 @@ cd /d/work/rjgf/project/SmartCenter
 # 设置局部作者
 git config user.name "DiGuaPao"
 # 验证局部作者
-git config user.name
+git config user.name lipiao
 ```
 
 # Git 修改本地提交记录的作者和邮箱（邮箱错误push被拒绝时使用）
