@@ -1,0 +1,93 @@
+@startuml
+title Namesrv 启动流程
+
+|#LightBlue|rocketmq-controller|
+|rocketmq-namesrv|
+start
+:NamesrvStartup#main;
+    :NamesrvStartup#main0;
+        :NamesrvStartup#parseCommandlineAndConfigFile;
+            :解析命令行参数\n(支持 -c conf/namesrv.conf 指定配置文件);
+            :实例化 NamesrvStartup#namesrvConfig;
+            :实例化 NamesrvStartup#nettyServerConfig;
+            :实例化 NamesrvStartup#nettyClientConfig;
+            :实例化 NamesrvStartup#nettyServerConfig;
+            if (有指定配置文件) then (true)
+                :读取配置文件;
+                :实例化并 load NamesrvStartup#properties;
+                if (isEnableControllerInNamesrv) then (true)
+                    :实例化 NamesrvStartup#controllerConfig;
+                endif
+            endif
+            :打印配置信息;
+        :NamesrvStartup#createAndStartNamesrvController;
+            :NamesrvStartup#createNamesrvController;
+                :根据配置实例化 NamesrvController\n(需要namesrvConfig、nettyServerConfig\n、nettyClientConfig);
+                |#AntiqueWhite|rocketmq-remoting|
+                :注册所有配置到 NamesrvController;
+            |rocketmq-namesrv|
+            #palegreen:NamesrvStartup#start(启动 Controller);
+                #orange:step1 => NamesrvController#initialize;
+                    :通过 NamesrvController#kvConfigManager \n加载配置到 KVConfigManager#configTable;
+                    :NamesrvController#initiateNetworkComponents;
+                    |#AntiqueWhite|rocketmq-remoting|
+                    :NamesrvController#initiateNetworkComponents\n(初始化 Netty 服务器的各种资源和配置);
+                        :根据 NamesrvController#nettyServerConfig、\nbrokerHousekeepingService\n实例化 NettyRemotingServer;
+                        :根据 NamesrvController#nettyClientConfig \n实例化 NettyRemotingClient;
+                            :Netty 客户端的各种资源，\n支撑后续与服务器进行交互;
+                    |rocketmq-namesrv|
+                    :NamesrvController#initiateThreadExecutors\n(初始化 NamesrvController 中使用的线程池和\n任务队列：默认的和客户端请求的);
+                    :NamesrvController#initiateSslContext\n(初始化 SSL/TLS 上下文);
+                    :NamesrvController#initiateRpcHooks\n(初始化 RPC 钩子);
+                    if (initResult) then (false)
+                        :NamesrvController#shutdown\n(优雅地关闭 NamesrvController，避免资源泄露\n如：线程池、Netty服务器、释放监听的端口、文件\n句柄、网络链接);
+                    endif
+                #orange:step2 => 注册 JVM 关闭钩子（优雅停机）;
+                #orange:step3 => NamesrvController#start;
+                    |#AntiqueWhite|rocketmq-remoting|
+                    :RemotingService#start;
+                        :实例化 NettyRemotingServer#defaultEventExecutorGroup;
+                        :初始化 ServerBootstrap、事件循环组\n(linux系统使用 epoll 模型，\nwindows 使用 nio 模型)、\n线程池、定时器等;
+                        :启动 NettyRemotingAbstract#nettyEventExecutor;
+                    :设置nettyServer监听端口，更新NameServer地址列表;
+                    |rocketmq-srvutil|
+                    :FileWatchService#start;
+                    |#AntiqueWhite|rocketmq-remoting|
+                    :RemotingClient#start;
+                    |rocketmq-namesrv|
+                    :RouteInfoManager#start;
+:NamesrvStartup#controllerManagerMain;
+if (NamesrvConfig#isEnableControllerInNamesrv) then (true\n内嵌NameSrv的方式启动Controller)
+        :NamesrvStartup#createAndStartControllerManager;
+        :NamesrvStartup#createControllerManager;
+            :克隆一份 nettyServerConfig;
+            |#LightBlue|rocketmq-controller|
+            :实例化 ControllerManager;
+            :注册所有配置到 ControllerManager;
+            |rocketmq-namesrv|
+        #palegreen:NamesrvStartup#start(controllerManager);
+            |#LightBlue|rocketmq-controller|
+            #orange:step1 => ControllerManager#initialize
+                初始化线程池 controllerRequestExecutor 和队列
+                    controllerRequestThreadPoolQueue。
+                初始化通知服务 notifyService。
+                根据配置类型创建控制器 controller，并设置相关参数；
+                可选JRAFT、DLedger，默认DLedger。
+                初始化心跳管理器 heartbeatManager。
+                注册 Broker 不活跃监听器。
+                注册处理器 ControllerRequestProcessor 到
+                RemotingServer。;
+            |rocketmq-namesrv|
+            #orange:step2 => 注册 JVM 关闭钩子（优雅停机）;
+            |#LightBlue|rocketmq-controller|
+            #orange:step3 => ControllerManager#start
+            启动控制器管理器中的各个组件，
+            包括控制器、心跳管理器和远程客户端;
+
+            |rocketmq-namesrv|
+endif
+#palegreen:namesrv running;
+
+
+
+@enduml

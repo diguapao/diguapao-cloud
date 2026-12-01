@@ -38,3 +38,27 @@ hs_err_pid*
 /examples-collection/examples-python/examples-collection-python/examples-collection-python.iml
 /non-echnology-doc/Jinan-University/000-C_Programming/C5_source_program(17.9)/**/*.exe
 /non-echnology-doc/Jinan-University/000-C_Programming/C5_source_program(17.9)/*/*/*.exe
+# PETS3资料默认保留本地；远端只跟踪 pets3/index.html 资料模块引用的精选文件。
+/pets3/pets3-资料/**
+
+# PETS3资料中听力/音频资源体积过大，保留本地，不提交到仓库。
+/pets3/pets3-资料/**/*.mp3
+/pets3/pets3-资料/**/*.wav
+/pets3/pets3-资料/**/*.m4a
+/pets3/pets3-资料/**/*.aac
+/pets3/pets3-资料/**/*.flac
+/pets3/pets3-资料/**/*.ogg
+/pets3/pets3-资料/**/*.lrc
+/pets3/pets3-资料/**/听力*/
+/pets3/pets3-资料/**/听力材料*/
+/pets3/pets3-资料/**/听力练习*/
+/pets3/pets3-资料/【资料】公三（PETS3）/【02】备考资料/PETS（第三级）听力指导（27页）.pdf
+/pets3/pets3-资料/【资料】公三（PETS3）/【02】备考资料/PETS（第三级）听力重难点解析（13页）.pdf
+
+# Gitee单文件上限为100MB，这两个合辑PDF需保留本地或拆分后再提交。
+/pets3/pets3-资料/【资料】公三（PETS3）/【01】真题及答案/【01】真题部分/【一键打印】2004年～2024年PETS3真题合辑.pdf
+/pets3/pets3-资料/【资料】公三（PETS3）/【01】真题及答案/【02】答案部分/【一键打印】2004年～2024年PETS3答案合辑.pdf
+
+# Gitee仓库总容量已接近上限，先保留本地备份，不提交。
+/pets3/pets3-资料/【资料】公三（PETS3）/【02】备考资料/PETS（第三级）参考课程全新版（489页）.pdf
+/pets3/pets3-资料/【资料】公三（PETS3）/【04】词汇部分/PETS（第三级） 4400个大纲词汇-正序版（110页）.pdf
