@@ -1843,6 +1843,7 @@ tail -f /usr/local/skywalking/apache-skywalking-apm-bin/logs/oap.log -n 500
 
 ```
 
+
 #### 配置 logback 日志
 
 ```xml
@@ -1866,12 +1867,16 @@ tail -f /usr/local/skywalking/apache-skywalking-apm-bin/logs/oap.log -n 500
 
 https://dlcdn.apache.org/skywalking/java-agent/9.4.0/apache-skywalking-java-agent-9.4.0.tgz
 
-#### idea Application -> Run -> EditConfigurations... 增加如下参数到 VM options 中
+#### JVM启动参数：idea Application -> Run -> EditConfigurations... 增加如下参数到 VM options 中
 
 ```shell
 -javaagent:D:/soft/Program/skywalking/skywalking-agent/skywalking-agent.jar
 -Dskywalking.agent.service_name=service-your-appname
 -Dskywalking.collector.backend_service=http://192.168.11.66:11800
+
+-javaagent:E:/soft/Program/skywalking/skywalking-agent-9.6.0/skywalking-agent.jar
+-Dskywalking.agent.service_name=yzt-server
+-Dskywalking.collector.backend_service=192.168.11.66:11800
 ```
 
 #### 参考资料
