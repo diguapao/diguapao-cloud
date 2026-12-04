@@ -1347,7 +1347,7 @@ yum install -y git
 git clone https://github.com/apache/rocketmq-dashboard.git
 cd /usr/local/rocketmq/rocketmq-dashboard
 vi /usr/local/rocketmq/rocketmq-dashboard/src/main/resources/application.yml
-#端口改为 8080
+#端口改为 8181（server.port）
 #nameser 地址改为自己的IP地址
 rocketmq:
   config:
@@ -1410,6 +1410,19 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 EOF
 
+#Dashboard 连接已开启 authenticationEnabled 的 Broker，使用独立的普通用户 rocketmq2
+#以 root 执行。首次部署时生成密钥；后续重启复用此文件
+if [ ! -e /etc/rocketmq-dashboard.env ]; then
+  (umask 077 && printf 'ROCKETMQ_CONFIG_ACCESSKEY=rocketmq2\nROCKETMQ_CONFIG_SECRETKEY=%s\n' "$(openssl rand -hex 24)" > /etc/rocketmq-dashboard.env)
+fi
+#确保 conf/tools.yml 已配置有管理用户权限的 mqadmin 凭据
+#仅在 Broker 尚无 rocketmq2 时执行创建，收到成功提示后再启动 Dashboard
+(
+  . /etc/rocketmq-dashboard.env
+  export JAVA_HOME=/usr/local/jdk/openjdk8/jdk8u422-b05
+  cd /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release && sh bin/mqadmin createUser -b 192.168.11.66:10911 -u "$ROCKETMQ_CONFIG_ACCESSKEY" -p "$ROCKETMQ_CONFIG_SECRETKEY" -t Normal
+)
+
 #开机自启 rocketmq_dashboard
 sudo tee /etc/systemd/system/rocketmq_dashboard.service <<EOF
 [Unit]
@@ -1417,8 +1430,9 @@ Description=RocketMQ Dashboard Service
 After=network.target rocketmq_namesrv rocketmq_broker
 
 [Service]
-Type=forking
+Type=simple
 User=root
+EnvironmentFile=/etc/rocketmq-dashboard.env
 WorkingDirectory=/usr/local/rocketmq/rocketmq-dashboard
 Environment="JAVA_HOME=/usr/local/jdk/openjdk8/jdk8u422-b05"
 ExecStart=/usr/local/maven/apache-maven-3.9.9/bin/mvn spring-boot:run
@@ -1435,6 +1449,15 @@ StandardError=file:/usr/local/rocketmq/rocketmq-dashboard/logs/error.log
 WantedBy=multi-user.target
 EOF
 
+#已有的 forking 版服务可保留主文件，通过以下覆盖配置切换（192.168.11.66 采用此方式）
+#新装已使用上面的 simple 配置时可跳过
+sudo mkdir -p /etc/systemd/system/rocketmq_dashboard.service.d
+sudo tee /etc/systemd/system/rocketmq_dashboard.service.d/10-dashboard.conf <<'EOF'
+[Service]
+Type=simple
+EnvironmentFile=/etc/rocketmq-dashboard.env
+EOF
+
 #创建好日志文件
 sudo chmod -R 755 /usr/local/rocketmq
 touch /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/logs/namesrv/output.log && touch /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/logs/namesrv/error.log
@@ -1449,6 +1472,13 @@ sudo systemctl enable rocketmq_namesrv   && sudo systemctl restart rocketmq_name
 sudo systemctl enable rocketmq_broker    && sudo systemctl restart rocketmq_broker    && sudo systemctl status rocketmq_broker
 sudo systemctl enable rocketmq_dashboard && sudo systemctl restart rocketmq_dashboard && sudo systemctl status rocketmq_dashboard
 
+#仅修改 Dashboard 配置时，只重启 Dashboard
+sudo systemctl daemon-reload && sudo systemctl restart rocketmq_dashboard
+#确认 Type=simple、ActiveState=active、SubState=running，MainPID 为前台 Maven 进程
+systemctl show rocketmq_dashboard -p Type -p ActiveState -p SubState -p MainPID
+#等待 8181 开始监听，再查询集群；status 应为 0，结果应包含 192.168.11.66:10911
+curl -sS http://192.168.11.66:8181/cluster/list.query
+
 #停止
 systemctl stop rocketmq_broker
 systemctl stop rocketmq_namesrv
@@ -1459,7 +1489,10 @@ systemctl stop rocketmq_dashboard
 nohup /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/mqnamesrv > /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/logs/namesrv/output.log 2>&1 &
 #打开一个新的ssh窗口执行
 nohup /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/mqbroker -c /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/conf/broker.conf -n 192.168.11.66:9876 > /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/logs/broker/output.log 2>&1 &
-#打开一个新的ssh窗口执行
+#打开一个新的ssh窗口执行；手动启动 Dashboard 时先加载同一份 Broker 凭据
+set -a
+. /etc/rocketmq-dashboard.env
+set +a
 cd /usr/local/rocketmq/rocketmq-dashboard && nohup /usr/local/maven/apache-maven-3.9.9/bin/mvn spring-boot:run > /usr/local/rocketmq/rocketmq-dashboard/logs/output.log 2>&1 &
 
 #查看 rocketmq 相关进程
