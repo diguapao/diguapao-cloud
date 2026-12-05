@@ -2019,3 +2019,34 @@ sudo rm -rf /var/log/socat/
 sudo rm -rf /etc/socat/
 
 ```
+## SkyWalking 9.6.0 工作台工作统计方法耗时
+
+本环境由 Windows 上的 yzt-server 向 CentOS OAP 的 192.168.11.66:11800 上报。浏览器使用 [SkyWalking 服务列表](http://192.168.11.66:18080/General-Service/Services)。插件和 XML 安装在业务 JVM 所在机器。
+
+1. 进入本文所在目录，确认同目录有 [工作统计规则 XML](./workbench-statistics.xml)。在 PowerShell 执行：
+
+```powershell
+$agent = 'E:/soft/Program/skywalking/skywalking-agent-9.6.0'
+Copy-Item "$agent/optional-plugins/apm-customize-enhance-plugin-9.6.0.jar" "$agent/plugins/"
+Copy-Item ./workbench-statistics.xml "$agent/config/"
+```
+
+2. 编辑 config/agent.config，确保以下键只配置一次。若业务运行在 CentOS，复制同版本插件至该机器 Agent 的 plugins 目录，XML 放入 config 并改用当地绝对路径。
+
+```properties
+plugin.customize.enhance_file=E:/soft/Program/skywalking/skywalking-agent-9.6.0/config/workbench-statistics.xml
+```
+
+3. IDEA 的 yzt-server 运行配置保留以下 VM options，与已有 dev 参数一起启动。已有进程需要重新启动，OAP 和 UI 无须重启。
+
+```text
+-javaagent:E:/soft/Program/skywalking/skywalking-agent-9.6.0/skywalking-agent.jar
+-Dskywalking.agent.service_name=yzt-server
+-Dskywalking.collector.backend_service=192.168.11.66:11800
+```
+
+4. 用有效账号打开 H5 工作台，检查 Network 里的 POST /businessH5WorkbenchWorkStatistics。进入服务列表，选择 yzt-server → Trace，选取包含请求时间的区间并按端点筛选。打开瀑布图，展开 Workbench/ 前缀的方法，查看起始时间、持续时间及子调用。分别核对部门角色、统计快照就绪、回退查询分支。父方法耗时包含子调用，只有实际执行的分支会出现。
+
+5. 查不到 Trace 时，查看 Agent 的 logs 目录、时间范围与采样配置。在 Windows 执行 Test-NetConnection 192.168.11.66 -Port 11800。只有入口没有子节点时，检查 JVM 使用的 Agent 路径、插件、XML 读取权限及编译后签名。规则覆盖 Controller 入口、工作台聚合、任务统计缓存与统计服务中的已列方法；共享方法在其他接口调用时也会生成 Span。JDBC、缓存客户端及跨 JVM 调用依赖各自插件和上下文传播。升级后按新的字节码签名更新 XML，检查每段 Span 上限和采集开销。
+
+6. 回退时恢复原 agent.config，移除本次新增的插件（其他规则共用时保留），重启业务 JVM。详见 [9.6.0 官方增强规则说明](https://skywalking.apache.org/docs/skywalking-java/v9.6.0/en/setup/service-agent/java-agent/customize-enhance-trace/)。
