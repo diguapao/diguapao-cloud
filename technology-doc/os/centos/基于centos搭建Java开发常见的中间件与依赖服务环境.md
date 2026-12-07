@@ -1478,6 +1478,51 @@ sudo systemctl daemon-reload && sudo systemctl restart rocketmq_dashboard
 systemctl show rocketmq_dashboard -p Type -p ActiveState -p SubState -p MainPID
 #等待 8181 开始监听，再查询集群；status 应为 0，结果应包含 192.168.11.66:10911
 curl -sS http://192.168.11.66:8181/cluster/list.query
+#生产者页面：先选主题，生产组默认留空。需要按组查询时手动输入；切换主题时保留手动输入的组名
+#填写生产组时，保留原有按组查询：用主题定位 Broker，再查看该组的客户端、地址、语言和版本
+#生产组留空时，按 Topic 路由查询各 Broker 地址，列出每个 Broker 注册的全部在线组及客户端
+#同一 Broker 承载多个主题时，这些主题可能看到相同的在线连接
+#核对某个 Broker 上登记的生产组
+cd /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release
+JAVA_HOME=/usr/local/jdk/openjdk8/jdk8u422-b05 sh bin/mqadmin producer -b 192.168.11.66:10911
+#接入 RocketMQ 5 Proxy 的业务需核对 Broker 实际登记的组名，业务消息属性中的组名可能与此不同
+#2026-12-04 Dashboard 变更：在 ProducerController 和 ProducerService 增加空组名分支，MQAdminExtImpl 接入 getAllProducerInfo
+#重新部署时保留服务端修改和 src/main/resources/static 下的生产者页面、查询脚本、翻译和带版本号的资源入口
+#验收：第一条返回 Broker、生产组及客户端；第二条按指定在线组返回原连接结构
+curl -sS 'http://192.168.11.66:8181/producer/producerConnection.query?topic=yzt-system-log-domain-event-topic&producerGroup='
+curl -sS 'http://192.168.11.66:8181/producer/producerConnection.query?topic=yzt-system-log-domain-event-topic&producerGroup=CLIENT_INNER_PRODUCER'
+
+#2026-12-04 运维配置变更：RocketMQ 5.3.1 的 ACL 模块独立管理员登录
+#8181 的 ACL 页链接至 https://192.168.11.66:8182/；旧 ACL 数据与写接口在 8181 返回 403
+#8182 全站 HTTPS Basic 登录，管理员为 acl-admin。以 root 登录服务器后单独查看控制台随机密码
+sudo sed -n 's/^CONSOLE_PASSWORD=//p' /etc/rocketmq-dashboard-acl2.env
+#凭据文件只允许 root 读取；服务以 rmqaclweb 运行。Broker 管理凭据与网页登录密码分开维护
+#TLS 公钥证书 /usr/local/rocketmq/dashboard-acl2/server.pem，本期有效至 2027-12-04
+#SHA-256 指纹 A3:B9:D3:7E:4A:75:0B:12:75:24:12:0F:8D:8E:F2:C6:F0:E2:88:AC:BA:74:A8:81:9D:FA:90:CC:12:73:9E:56
+openssl x509 -in /usr/local/rocketmq/dashboard-acl2/server.pem -noout -fingerprint -sha256 -dates
+
+#Broker 保持原版本、认证和授权执行开关。仅在 conf/broker.conf 增加以下策略存储项并重启 Broker
+#authorizationMetadataProvider=org.apache.rocketmq.auth.authorization.provider.LocalAuthorizationMetadataProvider
+#当前可持久化账号的 Topic / Group 策略及来源 IP / CIDR。来源 IP 作用于单条规则；全局强制鉴权需另行规划
+#业务认证仍然开启；ACL 1.0 的全局白名单不适用于当前模式
+#已用临时账号验证新增、删除、两类资源策略的增改删及 Broker 回读，测试账号已清理
+#5.3.1 更新已有账号可能返回成功却保留旧密码、类型或状态。控制台回读不一致时返回 HTTP 409
+#服务所用的两个 Broker 账号由运维维护；列表仅返回账号、类型与状态
+
+#检查服务和管理入口。匿名访问 8182 应为 401；下方命令不带密码，curl 会交互式提示输入
+systemctl status rocketmq-dashboard-acl2.service rocketmq_dashboard.service
+curl --cacert /usr/local/rocketmq/dashboard-acl2/server.pem -u acl-admin https://192.168.11.66:8182/api/users
+/usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh status
+#实测服务器整机重启后 NameServer、Broker 和 Proxy 未自动就绪，已通过项目管理脚本恢复
+#若上述进程未运行，执行以下命令，再验证集群、主题、消费者和生产者查询
+/usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh start
+
+#维护位置：/usr/local/rocketmq/dashboard-acl2（Java 源码、页面、公钥证书、私有密钥库及 Dashboard 补丁）
+#systemd 单元：/etc/systemd/system/rocketmq-dashboard-acl2.service；密钥库与环境文件按机密资料保管
+#本次变更备份：/root/rocketmq-acl2-change-Vds7VDfo，含 broker.conf、Dashboard 变更前源码和不含凭据的 acl2-console-source.tar.gz
+#回退：先停止并禁用独立入口；在 Dashboard 项目目录用 dashboard.patch 反向应用前先执行 git apply --reverse --check
+#重新编译并重启 rocketmq_dashboard 后将恢复旧 ACL 页面（原请求码 54 的兼容问题也会恢复）
+#如还需回退策略存储，在维护窗口对比原 broker.conf，仅撤销新增配置，再正常重启 Broker；保留已有策略数据
 
 #停止
 systemctl stop rocketmq_broker
@@ -1806,32 +1851,63 @@ serverPort: ${SW_SERVER_PORT:-18080}
 # Comma seperated list of OAP addresses.
 oapServices: ${SW_OAP_ADDRESS:-http://192.168.11.66:12800}
 
-#开机自启
-sudo tee /etc/systemd/system/skywalking.service <<EOF
+#开机自启：OAP 和 Web 分别以前台 Java 进程运行，由 systemd 分别监控
+#已有安装先备份旧单元并停止旧服务，再替换；全新安装可跳过备份和停止
+if [ -f /etc/systemd/system/skywalking.service ]; then
+  sw_backup=$(sudo mktemp -d /root/skywalking-change-XXXXXXXX)
+  sudo cp -p /etc/systemd/system/skywalking.service "$sw_backup/skywalking.service.before"
+  if [ -f /etc/systemd/system/skywalking-webapp.service ]; then
+    sudo cp -p /etc/systemd/system/skywalking-webapp.service "$sw_backup/skywalking-webapp.service.before"
+  fi
+  sudo systemctl stop skywalking.service
+fi
+
+sudo tee /etc/systemd/system/skywalking.service <<'EOF'
 [Unit]
-Description=Skywalking 10.1.0 Server
-After=network.target elasticsearch_v7.17.25_1 elasticsearch_v7.17.25_2 elasticsearch_v7.17.25_3
+Description=SkyWalking 10.1.0 OAP
+Wants=network-online.target elasticsearch_v7.17.25_1.service skywalking-webapp.service
+After=network-online.target elasticsearch_v7.17.25_1.service
 
 [Service]
-Type=forking
+Type=simple
 User=root
 WorkingDirectory=/usr/local/skywalking/apache-skywalking-apm-bin
 Environment="JAVA_HOME=/usr/local/jdk/openjdk11/jdk-11.0.24+8"
-Environment="SKYWALKING_HOME=/usr/local/skywalking/apache-skywalking-apm-bin/bin"
-ExecStartPre=/bin/sleep 30
-ExecStart=/bin/bash /usr/local/skywalking/apache-skywalking-apm-bin/bin/startup.sh
-ExecStop=/bin/kill -s TERM $MAINPID
-Restart=on-failure
+ExecStartPre=/bin/bash -o pipefail -c '/usr/bin/curl -fsS --max-time 10 "http://192.168.11.66:9200/_cluster/health?filter_path=status" | /usr/bin/grep -Eq "yellow|green"'
+ExecStart=/bin/bash /usr/local/skywalking/apache-skywalking-apm-bin/bin/oapService.sh
+Restart=always
+RestartSec=15s
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
-#重新加载systemd配置，设置开机启动并启动服务，然后查看服务状态
-sudo systemctl daemon-reload && sudo systemctl enable skywalking && sudo systemctl restart skywalking && sudo systemctl status skywalking
+sudo tee /etc/systemd/system/skywalking-webapp.service <<'EOF'
+[Unit]
+Description=SkyWalking 10.1.0 Web UI
+After=skywalking.service
+PartOf=skywalking.service
 
-# 开机启动时，可能会由于es尚未启动完毕导致skywalking报错，待es启动完毕后重启一下skywalking
-sudo systemctl restart skywalking && sudo systemctl status skywalking
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/usr/local/skywalking/apache-skywalking-apm-bin
+Environment="JAVA_HOME=/usr/local/jdk/openjdk11/jdk-11.0.24+8"
+ExecStart=/bin/bash /usr/local/skywalking/apache-skywalking-apm-bin/bin/webappService.sh
+Restart=on-failure
+RestartSec=10s
+EOF
+
+#ES 至少为 yellow 后才启动 OAP；检查失败时 systemd 每 15 秒重试
+sudo systemd-analyze verify /etc/systemd/system/skywalking{,-webapp}.service
+sudo systemctl daemon-reload && sudo systemctl enable skywalking.service && sudo systemctl start skywalking.service
+systemctl show skywalking.service skywalking-webapp.service -p Id -p MainPID -p SubState
+
+#待 OAP 完成初始化后验收：11800 为 gRPC，12800 为 OAP HTTP，18080 为 Web
+ss -lntp | grep -E ':(11800|12800|18080) '
+for port in 12800 18080; do
+  curl -fsS -H 'Content-Type: application/json' -d '{"query":"{version}"}' "http://192.168.11.66:$port/graphql"
+done
 
 #防火墙放行
 firewall-cmd --zone=public --add-port=18080/tcp --permanent
@@ -1841,6 +1917,27 @@ firewall-cmd --zone=public --add-port=12800/tcp --permanent
 #查看日志
 tail -f /usr/local/skywalking/apache-skywalking-apm-bin/logs/skywalking-oap-server.log -n 500
 tail -f /usr/local/skywalking/apache-skywalking-apm-bin/logs/oap.log -n 500
+```
+
+### 运维配置变更单（2026-12-04，192.168.11.66）
+
+| 项目 | 记录 |
+| --- | --- |
+| 故障 | 10:40 启动期间 Elasticsearch 的 9200 端口尚未就绪，OAP 初始化存储失败并退出。Web 仍在运行，18080 的 GraphQL 请求返回 500，浏览器停在 Loading。 |
+| 变更范围 | 替换 /etc/systemd/system/skywalking.service，新增同目录下的 skywalking-webapp.service。OAP 与 Web 分别由 systemd 跟踪前台 Java 进程。启动原 skywalking.service 即可带起 Web。 |
+| 启动策略 | OAP 启动前通过 Elasticsearch 集群健康接口检查状态；yellow 或 green 才启动，失败后 15 秒重试。OAP 初始化期间以 GraphQL 返回有效数据作为就绪标准。 |
+| 影响 | 切换时短暂停止原 Web，重新启动 OAP 和 Web；Elasticsearch 持续运行。本次未进行整机重启演练。 |
+| 验收 | 11:27 确认 11800、12800、18080 均在监听，两个单元均为 running 并持有独立 MainPID。直接访问 12800 和经 18080 代理查询 version、listLayers 均返回 HTTP 200 和版本 10.1.0-d28dfea。使用 Edge 打开 18080，已渲染仪表盘、常规服务和仪表盘列表。 |
+| 回退备份 | 该服务器的原服务单元保存在 /root/skywalking-change-T54M42TU/skywalking.service.before。 |
+
+```shell
+#仅在需要回退本次变更时执行。先确认 ES 就绪，再恢复旧的联合启动方式
+curl -fsS 'http://192.168.11.66:9200/_cluster/health?filter_path=status'
+sudo systemctl stop skywalking.service skywalking-webapp.service
+sudo mv /etc/systemd/system/skywalking-webapp.service /root/skywalking-change-T54M42TU/skywalking-webapp.service.rolled-back
+sudo cp -p /root/skywalking-change-T54M42TU/skywalking.service.before /etc/systemd/system/skywalking.service
+sudo systemctl daemon-reload && sudo systemctl start skywalking.service
+#待初始化完成后，按上面的两个 GraphQL 地址重新验收
 ```
 
 ### 集成 spring-boot/spring-cloud
@@ -2019,34 +2116,31 @@ sudo rm -rf /var/log/socat/
 sudo rm -rf /etc/socat/
 
 ```
-## SkyWalking 9.6.0 工作台工作统计方法耗时
+## SkyWalking Java Agent 9.6.0 自动追踪 Spring 业务方法
 
-本环境由 Windows 上的 yzt-server 向 CentOS OAP 的 192.168.11.66:11800 上报。浏览器使用 [SkyWalking 服务列表](http://192.168.11.66:18080/General-Service/Services)。插件和 XML 安装在业务 JVM 所在机器。
+本环境由业务 JVM 向 192.168.11.66:11800 的 OAP 上报。使用官方 Spring Annotation 插件自动采集指定业务包中符合条件的 Spring 组件 public 实例方法；新增方法无需登记清单。
 
-1. 进入本文所在目录，确认同目录有 [工作统计规则 XML](./workbench-statistics.xml)。在 PowerShell 执行：
-
+1. 在运行 yzt-server 的 Windows 机器上，用 PowerShell 启用发行包自带插件：
 ```powershell
 $agent = 'E:/soft/Program/skywalking/skywalking-agent-9.6.0'
-Copy-Item "$agent/optional-plugins/apm-customize-enhance-plugin-9.6.0.jar" "$agent/plugins/"
-Copy-Item ./workbench-statistics.xml "$agent/config/"
+Copy-Item "$agent/optional-plugins/apm-spring-annotation-plugin-9.6.0.jar" "$agent/plugins/"
 ```
-
-2. 编辑 config/agent.config，确保以下键只配置一次。若业务运行在 CentOS，复制同版本插件至该机器 Agent 的 plugins 目录，XML 放入 config 并改用当地绝对路径。
-
+2. 编辑该 Agent 的 config/agent.config，配置一条完整类名正则：
 ```properties
-plugin.customize.enhance_file=E:/soft/Program/skywalking/skywalking-agent-9.6.0/config/workbench-statistics.xml
+plugin.spring_annotation.classname_match_regex=^com[.]bee[.]yzt[.].*
 ```
-
-3. IDEA 的 yzt-server 运行配置保留以下 VM options，与已有 dev 参数一起启动。已有进程需要重新启动，OAP 和 UI 无须重启。
-
+3. IDEA 的 yzt-server 运行配置保留以下 VM options 及原有业务参数：
 ```text
 -javaagent:E:/soft/Program/skywalking/skywalking-agent-9.6.0/skywalking-agent.jar
 -Dskywalking.agent.service_name=yzt-server
 -Dskywalking.collector.backend_service=192.168.11.66:11800
 ```
-
-4. 用有效账号打开 H5 工作台，检查 Network 里的 POST /businessH5WorkbenchWorkStatistics。进入服务列表，选择 yzt-server → Trace，选取包含请求时间的区间并按端点筛选。打开瀑布图，展开 Workbench/ 前缀的方法，查看起始时间、持续时间及子调用。分别核对部门角色、统计快照就绪、回退查询分支。父方法耗时包含子调用，只有实际执行的分支会出现。
-
-5. 查不到 Trace 时，查看 Agent 的 logs 目录、时间范围与采样配置。在 Windows 执行 Test-NetConnection 192.168.11.66 -Port 11800。只有入口没有子节点时，检查 JVM 使用的 Agent 路径、插件、XML 读取权限及编译后签名。规则覆盖 Controller 入口、工作台聚合、任务统计缓存与统计服务中的已列方法；共享方法在其他接口调用时也会生成 Span。JDBC、缓存客户端及跨 JVM 调用依赖各自插件和上下文传播。升级后按新的字节码签名更新 XML，检查每段 Span 上限和采集开销。
-
-6. 回退时恢复原 agent.config，移除本次新增的插件（其他规则共用时保留），重启业务 JVM。详见 [9.6.0 官方增强规则说明](https://skywalking.apache.org/docs/skywalking-java/v9.6.0/en/setup/service-agent/java-agent/customize-enhance-trace/)。
+4. 从旧方案迁移时，删除工作统计专用的 plugin.customize.enhance_file 配置和对应 XML。先停止业务 JVM，再移除 plugins 下仅为旧方案复制的 apm-customize-enhance-plugin-9.6.0.jar，Windows 运行期间可能锁定该文件。保留 optional-plugins 中的发行包原件。用原运行配置启动业务 JVM，OAP 和 UI 无需重启。
+5. 在 CentOS 上部署业务服务时，将 AGENT_DIR 设为该业务 JVM 的 Agent 安装目录，执行以下命令，并按步骤 2 配置包名。步骤 3 中 javaagent 改为该机器的绝对路径，使用各实例原服务名和 OAP 地址。逐实例重启。
+```bash
+: "${AGENT_DIR:?请设置业务实例的 Agent 安装目录}"
+cp "$AGENT_DIR/optional-plugins/apm-spring-annotation-plugin-9.6.0.jar" "$AGENT_DIR/plugins/"
+```
+6. 在 H5 打开工作台产生新请求，从 [SkyWalking 服务列表](http://192.168.11.66:18080/General-Service/Services) 选择 yzt-server → Trace，时间范围覆盖本次访问。打开 /businessH5WorkbenchWorkStatistics，检查 H5WorkbenchApplicationService.workStatistics 等已执行的方法；办理房屋资料核查时检查 HouseApplicationService.submitHouseProfile。历史 Trace 不会补采。父节点耗时包含子调用，Self 表示未归入子节点的耗时。
+7. private 方法及静态工具方法不会单独生成方法节点。SQL、Redis、MQ、HTTP 依靠各自的客户端插件，跨线程依靠上下文传播。只有入口时检查插件路径、启动时间、完整类名与方法可见性；完全没有 Trace 时检查 Agent 日志、采样与 OAP 11800 端口连通性。多实例发布时观察开销及 Span 上限。
+8. 回退本方案：停止对应业务 JVM，从 plugins 移出 Spring Annotation 插件，删除包名正则配置并启动业务 JVM。
