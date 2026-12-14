@@ -22,9 +22,9 @@ git config user.email 13984468001@163.com
 # 进入特定的 Git 仓库目录
 cd /d/work/rjgf/project/SmartCenter
 # 设置局部作者
-git config user.name "DiGuaPao"
+git config user.name "lipiao"
 # 验证局部作者
-git config user.name lipiao
+git config user.name
 ```
 
 # Git 修改本地提交记录的作者和邮箱（邮箱错误push被拒绝时使用）
@@ -151,3 +151,18 @@ git config --global core.longpaths true
 git config --global --get core.longpaths
 ```
 
+# 获取/设置远程仓库地址
+
+```shell
+# 获取
+git remote get-url origin
+
+#设置(有则改无则加)
+REMOTE_URL="替换为仓库地址"
+if git remote get-url origin >/dev/null 2>&1; then
+  git remote set-url origin "$REMOTE_URL"
+else
+  git remote add origin "$REMOTE_URL"
+fi
+
+```

@@ -1,3 +1,38 @@
+# 日志清理
+在 `192.168.11.66` 上用 root **整段复制执行**。它会清理超过 7 天的指定归档和 `/var/crash` 下的 `vmcore`，并且**仅当 ClickHouse 仍持有已删除的日志时才重启服务**。
+请在允许 ClickHouse 短暂中断查询和写入的窗口运行。
+
+```bash
+(
+  set -e
+  command -v lsof >/dev/null || { echo '缺少 lsof，停止清理'; exit 1; }
+
+  echo '=== 清理前 ==='
+  df -h /
+
+  find /root/logs/rocketmqlogs/otherdays -maxdepth 1 -type f -mtime +7 \
+    \( -name 'pop.*.log' -o -name '*.gz' \) -print -delete
+
+  find /var/log/clickhouse-server -maxdepth 1 -type f -mtime +7 \
+    -name '*.gz' -print -delete
+
+  find /var/crash -xdev -mindepth 2 -maxdepth 2 -type f \
+    -name vmcore -print -delete
+
+  if lsof -nP +aL1 / 2>/dev/null | grep '/var/log/clickhouse-server/.*(deleted)$'; then
+    echo '=== 重启 ClickHouse，释放已删除日志 ==='
+    systemctl restart clickhouse-server
+    systemctl is-active clickhouse-server
+    lsof -nP +aL1 / 2>/dev/null | grep '/var/log/clickhouse-server/' || true
+  fi
+
+  echo '=== 清理后 ==='
+  df -h /
+)
+```
+
+每次运行都会删除匹配的 `vmcore`，包括新生成的转储，并保留 `vmcore-dmesg.txt`。如果正在排查最近一次崩溃，先留存对应转储再运行。
+
 # 基于 centos 搭建 java 开发常见的中间件与依赖服务环境
 
 ## 设置国内源
@@ -752,6 +787,67 @@ redis-cli -c -h 192.168.11.66 -p 6379 -a redis CLUSTER INFO
 redis-cli -c -h 192.168.11.66 -p 6379 -a redis CLUSTER NODES
 ```
 
+### 增加宣告代理地址
+
+每个redis节点的配置文件都需要增加如下配置：
+
+```shell
+
+#例如节点 6382
+port 6382 #已存在可忽略
+cluster-announce-ip 192.168.0.9
+cluster-announce-port 6382
+cluster-announce-bus-port 16382
+
+# 每个节点都加好后执行关闭服务在指定配置启动
+redis-cli -h 127.0.0.1 -p 6379 -a redis shutdown
+redis-cli -h 127.0.0.1 -p 6380 -a redis shutdown
+redis-cli -h 127.0.0.1 -p 6381 -a redis shutdown
+redis-cli -h 127.0.0.1 -p 6382 -a redis shutdown
+redis-cli -h 127.0.0.1 -p 6383 -a redis shutdown
+redis-cli -h 127.0.0.1 -p 6384 -a redis shutdown
+
+redis-server /usr/local/redis/redis-7.0.2/redis.conf
+redis-server /usr/local/redis/redis-7.0.2-node2/redis.conf
+redis-server /usr/local/redis/redis-7.0.2-node3/redis.conf
+redis-server /usr/local/redis/redis-7.0.2-node4/redis.conf
+redis-server /usr/local/redis/redis-7.0.2-node5/redis.conf
+redis-server /usr/local/redis/redis-7.0.2-node6/redis.conf
+
+
+# 刷新集群状态
+redis-cli -h 127.0.0.1 -p 6379 -a redis cluster nodes
+redis-cli -h 127.0.0.1 -p 6380 -a redis cluster nodes
+redis-cli -h 127.0.0.1 -p 6381 -a redis cluster nodes
+redis-cli -h 127.0.0.1 -p 6382 -a redis cluster nodes
+redis-cli -h 127.0.0.1 -p 6383 -a redis cluster nodes
+redis-cli -h 127.0.0.1 -p 6384 -a redis cluster nodes
+
+# 检查宣告代理地址连通性，全ok说明宣告代理地址配置成功，不行的话就多重启几次每个节点
+for p in 16379 16380 16381 16382 16383 16384; do
+  echo "### $p"
+  timeout 2 bash -c "cat < /dev/null > /dev/tcp/192.168.0.9/$p" && echo ok || echo fail
+done
+
+# 检查进程
+ps -ef | grep '[r]edis-server'
+# 查看宣告代理地址
+redis-cli -h 127.0.0.1 -p 6379 -a redis cluster nodes | awk '{print $2,$3,$8}'
+#出现如下结果说明成功
+[root@javaevn ~]# redis-cli -h 127.0.0.1 -p 6379 -a redis cluster nodes | awk '{print $2,$3,$8}'
+Warning: Using a password with '-a' or '-u' option on the command line interface may not be safe.
+192.168.0.9:6383@16383 slave connected
+192.168.0.9:6379@16379 myself,slave connected
+192.168.0.9:6381@16381 master connected
+192.168.0.9:6380@16380 slave connected
+192.168.0.9:6382@16382 master connected
+192.168.0.9:6384@16384 master connected
+
+redis-cli -h 127.0.0.1 -p 6379 -a redis cluster info | grep cluster_state
+redis-cli -h 127.0.0.1 -p 6379 -a redis cluster nodes
+
+```
+
 ### 测试集群
 
 #### 基本读写
@@ -836,6 +932,8 @@ EOF
 python /usr/local/redis/test/load_balanc.py
 ```
 
+#### 查数据分布和进程节点
+
 ```shell
 # 检查数据分布
 redis-cli -c -h 192.168.11.66 -p 6379 -a redis CLUSTER COUNTKEYSINSLOT 0
@@ -844,6 +942,12 @@ redis-cli -c -h 192.168.11.66 -p 6380 -a redis CLUSTER COUNTKEYSINSLOT 10922
 redis-cli -c -h 192.168.11.66 -p 6381 -a redis CLUSTER COUNTKEYSINSLOT 16383
 # 清空测试数据（需要连接到主节点）
 redis-cli -h 192.168.11.66 -p 6384 -a redis FLUSHALL
+
+# 查看集群节点
+redis-cli -h 127.0.0.1 -p 6379 -a 'redis' cluster nodes
+# 或者
+ps -ef | grep '[r]edis-server'
+
 ```
 
 ### 删除集群
@@ -1313,12 +1417,23 @@ sudo chmod -R 755 /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log
 sudo systemctl daemon-reload
 #设置开机启动并启动服务，然后查看服务状态（Active: failed 没所谓）
 sudo systemctl enable xxl_job_admin     && sudo systemctl restart xxl_job_admin     && sudo systemctl status xxl_job_admin
-sudo systemctl enable xxl_job_executor  && sudo systemctl restart xxl_job_executor  && sudo systemctl status xxl_job_executor
+# 执行器示例(可选)
+#sudo systemctl enable xxl_job_executor  && sudo systemctl restart xxl_job_executor  && sudo systemctl status xxl_job_executor
 
 #如果启不来，则可手动启动
-cd /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin                                                && nohup /usr/local/maven/apache-maven-3.9.9/bin/mvn spring-boot:run -Dspring-boot.run.arguments=--spring.profiles.active=prod > /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log 2>&1 &
-# xxl-job-admin 启动成功后在启动 xxl-job-executor
-cd /usr/local/xxljob/xxl-job-2.4.1/xxl-job-executor-samples/xxl-job-executor-sample-springboot  && nohup /usr/local/maven/apache-maven-3.9.9/bin/mvn spring-boot:run -Dspring-boot.run.arguments=--spring.profiles.active=prod > /usr/local/xxljob/xxl-job-2.4.1/xxl-job-executor-samples/xxl-job-executor-sample-springboot/output.log 2>&1 &
+cd /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin && nohup /usr/local/maven/apache-maven-3.9.9/bin/mvn spring-boot:run -Dspring-boot.run.arguments=--spring.profiles.active=prod > /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log 2>&1 &
+# xxl-job-admin 启动成功后在启动 xxl-job-executor 示例服务，可忽略
+#cd /usr/local/xxljob/xxl-job-2.4.1/xxl-job-executor-samples/xxl-job-executor-sample-springboot  && nohup /usr/local/maven/apache-maven-3.9.9/bin/mvn spring-boot:run -Dspring-boot.run.arguments=--spring.profiles.active=prod > /usr/local/xxljob/xxl-job-2.4.1/xxl-job-executor-samples/xxl-job-executor-sample-springboot/output.log 2>&1 &
+# 检查端口是否监听
+ss -tuln | grep -E ':(9876|10909|10911|10912|18080|18180|18081|9997|9998)\b'
+
+# 杀死进程
+lsof -tiTCP:9998 -sTCP:LISTEN | xargs -r kill -TERM
+# 或
+sudo fuser -k -TERM 9998/tcp
+lsof -tiTCP:9997 -sTCP:LISTEN | xargs -r kill -TERM
+# 或
+sudo fuser -k -TERM 9997/tcp
 
 #查看日志
 tail /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log -f -n 500
@@ -1347,7 +1462,7 @@ yum install -y git
 git clone https://github.com/apache/rocketmq-dashboard.git
 cd /usr/local/rocketmq/rocketmq-dashboard
 vi /usr/local/rocketmq/rocketmq-dashboard/src/main/resources/application.yml
-#端口改为 8181（server.port）
+# 本环境 server.port 使用 8181；使用 8080 的环境按实际端口配置。
 #nameser 地址改为自己的IP地址
 rocketmq:
   config:
@@ -1457,6 +1572,11 @@ sudo tee /etc/systemd/system/rocketmq_dashboard.service.d/10-dashboard.conf <<'E
 Type=simple
 EnvironmentFile=/etc/rocketmq-dashboard.env
 EOF
+```
+
+### 创建服务日志目录
+
+```shell
 
 #创建好日志文件
 sudo chmod -R 755 /usr/local/rocketmq
@@ -1529,11 +1649,21 @@ systemctl stop rocketmq_broker
 systemctl stop rocketmq_namesrv
 systemctl stop rocketmq_dashboard
 
+```
+
+### 如果无法自动启动，则可手动启动
+
+```shell
+
+
+
 #如果无法自动启动，则可手动启动
 #打开一个新的ssh窗口执行
 nohup /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/mqnamesrv > /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/logs/namesrv/output.log 2>&1 &
 #打开一个新的ssh窗口执行
 nohup /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/mqbroker -c /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/conf/broker.conf -n 192.168.11.66:9876 > /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/logs/broker/output.log 2>&1 &
+#打开一个新的ssh窗口执行
+nohup /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/runserver.sh org.apache.rocketmq.proxy.ProxyStartup -pc /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/conf/proxy.json > /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/logs/proxy/output.log 2>&1 &
 #打开一个新的ssh窗口执行；手动启动 Dashboard 时先加载同一份 Broker 凭据
 set -a
 . /etc/rocketmq-dashboard.env
@@ -1552,6 +1682,50 @@ ps -p 21941 -o pid,comm,user
 # 杀死进程
 kill -9 21941
 
+#看端口是否都在监听
+ss -tuln | grep -E ':(9876|10909|10911|10912|18080|18180|18081)\b'
+
+#杀死进程的脚本 start，创建 stop_rocketmq.sh 写入 在 bin 目录下
+
+#!/bin/bash
+
+echo "Force killing local RocketMQ cluster..."
+
+# 1. 杀掉指定端口占用的进程 (9876 10909 10911 10912 18080 18180 18081)
+PORTS=(9876 10909 10911 10912 18080 18081)
+
+for PORT in "${PORTS[@]}"; do
+  # 使用 fuser 或 lsof 获取占用端口的 PID
+  PIDS=$(lsof -t -i :"$PORT" 2>/dev/null)
+  if [ -n "$PIDS" ]; then
+    for PID in $PIDS; do
+      echo "Killing PID $PID on port $PORT"
+      kill -9 "$PID" 2>/dev/null
+    done
+  fi
+done
+
+# 2. 杀掉名称匹配 NamesrvStartup, BrokerStartup, ProxyStartup 的 Java 进程
+if command -v jps >/dev/null 2>&1; then
+  JPS_PIDS=$(jps -m 2>/dev/null | grep -iE "NamesrvStartup|BrokerStartup|ProxyStartup" | awk '{print $1}')
+  for PID in $JPS_PIDS; do
+    echo "Killing RocketMQ java PID $PID"
+    kill -9 "$PID" 2>/dev/null
+  done
+fi
+
+# 3. 杀掉命令行中包含 rocketmq-all-5.3.3-bin-release 的 java 进程
+MATCHED_PIDS=$(ps -ef | grep "java" | grep "rocketmq-all-5.3.3-bin-release" | grep -v grep | awk '{print $2}')
+for PID in $MATCHED_PIDS; do
+  echo "Killing RocketMQ matched java PID $PID"
+  kill -9 "$PID" 2>/dev/null
+done
+
+echo "Done."
+#杀死进程的脚本 end
+
+chmod +x stop_rocketmq.sh && ./stop_rocketmq.sh
+
 #查看 rocketmq 相关日志
 tail /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/logs/namesrv/output.log -f -n 500
 tail /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/logs/broker/output.log -f -n 500
@@ -1569,7 +1743,234 @@ sudo systemctl disable rocketmq_dashboard
 
 ```
 
-### 杀死进程
+### 系统服务不好使，sh脚本操作rockemq服务
+
+```shell
+
+cat > /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROCKETMQ_HOME="/usr/local/rocketmq/rocketmq-all-5.3.1-bin-release"
+NAMESRV_ADDR="192.168.11.66:9876"
+BROKER_CONF="${ROCKETMQ_HOME}/conf/broker.conf"
+PROXY_CONF="${ROCKETMQ_HOME}/conf/proxy.json"
+
+BIN_DIR="${ROCKETMQ_HOME}/bin"
+LOG_DIR="${ROCKETMQ_HOME}/logs"
+
+NAMESRV_LOG="${LOG_DIR}/namesrv/output.log"
+BROKER_LOG="${LOG_DIR}/broker/output.log"
+PROXY_LOG="${LOG_DIR}/proxy/output.log"
+
+NAMESRV_PATTERN="org.apache.rocketmq.namesrv.NamesrvStartup"
+BROKER_PATTERN="org.apache.rocketmq.broker.BrokerStartup"
+PROXY_PATTERN="org.apache.rocketmq.proxy.ProxyStartup"
+
+check_file() {
+  if [ ! -e "$1" ]; then
+    echo "Missing: $1" >&2
+    exit 1
+  fi
+}
+
+prepare() {
+  check_file "${BIN_DIR}/mqnamesrv"
+  check_file "${BIN_DIR}/mqbroker"
+  check_file "${BIN_DIR}/runserver.sh"
+  check_file "${BROKER_CONF}"
+  check_file "${PROXY_CONF}"
+  mkdir -p "${LOG_DIR}/namesrv" "${LOG_DIR}/broker" "${LOG_DIR}/proxy"
+}
+
+pid_of() {
+  pgrep -f "$1" || true
+}
+
+is_running() {
+  [ -n "$(pid_of "$1")" ]
+}
+
+start_one() {
+  local name="$1"
+  local pattern="$2"
+  local logfile="$3"
+  shift 3
+
+  if is_running "${pattern}"; then
+    echo "${name} already running, pid: $(pid_of "${pattern}" | tr '\n' ' ')"
+    return
+  fi
+
+  echo "Starting ${name}..."
+  nohup "$@" > "${logfile}" 2>&1 &
+  sleep 3
+
+  if is_running "${pattern}"; then
+    echo "${name} started, pid: $(pid_of "${pattern}" | tr '\n' ' ')"
+  else
+    echo "${name} failed to start. Log: ${logfile}" >&2
+    tail -n 80 "${logfile}" >&2 || true
+    exit 1
+  fi
+}
+
+start_all() {
+  prepare
+  start_one "namesrv" "${NAMESRV_PATTERN}" "${NAMESRV_LOG}" "${BIN_DIR}/mqnamesrv"
+  start_one "broker" "${BROKER_PATTERN}" "${BROKER_LOG}" "${BIN_DIR}/mqbroker" -c "${BROKER_CONF}" -n "${NAMESRV_ADDR}"
+  start_one "proxy" "${PROXY_PATTERN}" "${PROXY_LOG}" "${BIN_DIR}/runserver.sh" org.apache.rocketmq.proxy.ProxyStartup -pc "${PROXY_CONF}"
+  echo
+  status_all
+  echo
+  show_ports
+}
+
+stop_one() {
+  local name="$1"
+  local pattern="$2"
+  local pids
+  pids="$(pid_of "${pattern}")"
+
+  if [ -z "${pids}" ]; then
+    echo "${name} not running"
+    return
+  fi
+
+  echo "Stopping ${name}, pid: $(echo "${pids}" | tr '\n' ' ')"
+  while IFS= read -r pid; do
+    [ -z "${pid}" ] && continue
+    kill "${pid}" 2>/dev/null || true
+  done <<< "${pids}"
+
+  for i in {1..20}; do
+    if ! is_running "${pattern}"; then
+      echo "${name} stopped"
+      return
+    fi
+    sleep 1
+  done
+
+  echo "${name} still running, force killing..."
+  pids="$(pid_of "${pattern}")"
+  while IFS= read -r pid; do
+    [ -z "${pid}" ] && continue
+    kill -9 "${pid}" 2>/dev/null || true
+  done <<< "${pids}"
+}
+
+stop_all() {
+  stop_one "proxy" "${PROXY_PATTERN}"
+  stop_one "broker" "${BROKER_PATTERN}"
+  stop_one "namesrv" "${NAMESRV_PATTERN}"
+}
+
+status_one() {
+  local name="$1"
+  local pattern="$2"
+  local pids
+  pids="$(pid_of "${pattern}")"
+
+  if [ -n "${pids}" ]; then
+    echo "${name}: RUNNING, pid: $(echo "${pids}" | tr '\n' ' ')"
+  else
+    echo "${name}: STOPPED"
+  fi
+}
+
+status_all() {
+  echo "=== RocketMQ status ==="
+  status_one "namesrv" "${NAMESRV_PATTERN}"
+  status_one "broker" "${BROKER_PATTERN}"
+  status_one "proxy" "${PROXY_PATTERN}"
+}
+
+show_ports() {
+  local pids
+  local pid_regex
+
+  echo "=== RocketMQ listening ports ==="
+  pids="$(
+    {
+      pid_of "${NAMESRV_PATTERN}"
+      pid_of "${BROKER_PATTERN}"
+      pid_of "${PROXY_PATTERN}"
+    } | sort -u
+  )"
+
+  if [ -z "${pids}" ]; then
+    echo "No RocketMQ process is running."
+    return
+  fi
+
+  pid_regex="$(echo "${pids}" | paste -sd'|' -)"
+
+  if command -v ss >/dev/null 2>&1; then
+    ss -lntp 2>/dev/null | grep -E "pid=(${pid_regex})," || true
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -lntp 2>/dev/null | grep -E "(${pid_regex})/" || true
+  else
+    echo "Neither ss nor netstat was found."
+  fi
+}
+
+show_logs() {
+  echo "=== namesrv log: ${NAMESRV_LOG} ==="
+  tail -n 80 "${NAMESRV_LOG}" 2>/dev/null || true
+  echo
+  echo "=== broker log: ${BROKER_LOG} ==="
+  tail -n 80 "${BROKER_LOG}" 2>/dev/null || true
+  echo
+  echo "=== proxy log: ${PROXY_LOG} ==="
+  tail -n 80 "${PROXY_LOG}" 2>/dev/null || true
+}
+
+case "${1:-status}" in
+  start)
+    start_all
+    ;;
+  stop)
+    stop_all
+    ;;
+  restart)
+    stop_all
+    start_all
+    ;;
+  status)
+    status_all
+    ;;
+  ports)
+    show_ports
+    ;;
+  logs)
+    show_logs
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|status|ports|logs}" >&2
+    exit 1
+    ;;
+esac
+EOF
+
+chmod +x /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh
+
+```
+
+#### 操作
+
+```shell
+# 操作
+/usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh start    # 启动 namesrv、broker、proxy
+/usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh status   # 查看组件进程状态
+/usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh ports    # 查看所有组件监听端口
+/usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh logs     # 查看三类组件最近日志
+/usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh stop     # 停止 proxy、broker、namesrv
+/usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/bin/rocketmqManager.sh restart  # 重启全部
+tail -n 100 /usr/local/rocketmq/rocketmq-all-5.3.1-bin-release/logs/proxy/output.log #只看 proxy 日志
+
+```
+
+#### 杀死进程
 
 ```shell
 
@@ -2144,3 +2545,271 @@ cp "$AGENT_DIR/optional-plugins/apm-spring-annotation-plugin-9.6.0.jar" "$AGENT_
 6. 在 H5 打开工作台产生新请求，从 [SkyWalking 服务列表](http://192.168.11.66:18080/General-Service/Services) 选择 yzt-server → Trace，时间范围覆盖本次访问。打开 /businessH5WorkbenchWorkStatistics，检查 H5WorkbenchApplicationService.workStatistics 等已执行的方法；办理房屋资料核查时检查 HouseApplicationService.submitHouseProfile。历史 Trace 不会补采。父节点耗时包含子调用，Self 表示未归入子节点的耗时。
 7. private 方法及静态工具方法不会单独生成方法节点。SQL、Redis、MQ、HTTP 依靠各自的客户端插件，跨线程依靠上下文传播。只有入口时检查插件路径、启动时间、完整类名与方法可见性；完全没有 Trace 时检查 Agent 日志、采样与 OAP 11800 端口连通性。多实例发布时观察开销及 Span 上限。
 8. 回退本方案：停止对应业务 JVM，从 plugins 移出 Spring Annotation 插件，删除包名正则配置并启动业务 JVM。
+
+## 部署 GitLab（CentOS 7）
+
+下载安装包：https://mirrors.tuna.tsinghua.edu.cn/gitlab-ce/yum/el7/gitlab-ce-17.1.1-ce.0.el7.x86_64.rpm
+
+```shell
+#git bash 上传安装包到服务器
+scp -P 22 -p -r -v -C /d/soft/Program/GitLab/ root@192.168.11.66:/opt/apps
+
+# 使用 rpm 命令安装
+rpm -ivh gitlab-ce-17.1.1-ce.0.el7.x86_64.rpm
+
+#我这里差这个依赖，下载下来船服务器上
+https://vault.centos.org/7.9.2009/os/x86_64/Packages/policycoreutils-python-2.5-34.el7.x86_64.rpm
+https://vault.centos.org/7.9.2009/os/x86_64/Packages/audit-libs-python-2.8.5-4.el7.x86_64.rpm
+https://vault.centos.org/7.9.2009/os/x86_64/Packages/checkpolicy-2.5-8.el7.x86_64.rpm
+https://vault.centos.org/7.9.2009/os/x86_64/Packages/libcgroup-0.41-21.el7.x86_64.rpm
+https://vault.centos.org/7.9.2009/os/x86_64/Packages/libsemanage-python-2.5-14.el7.x86_64.rpm
+https://vault.centos.org/7.9.2009/os/x86_64/Packages/python-IPy-0.75-6.el7.noarch.rpm
+https://vault.centos.org/7.9.2009/os/x86_64/Packages/setools-libs-3.3.8-4.el7.x86_64.rpm
+# 执行安装命令
+rpm -ivh audit-libs-python-2.8.5-4.el7.x86_64.rpm checkpolicy-2.5-8.el7.x86_64.rpm libcgroup-0.41-21.el7.x86_64.rpm  libsemanage-python-2.5-14.el7.x86_64.rpm policycoreutils-python-2.5-34.el7.x86_64.rpm python-IPy-0.75-6.el7.noarch.rpm setools-libs-3.3.8-4.el7.x86_64.rpm
+#验证安装
+rpm -qa | grep policycoreutils-python
+
+# 备份配置文件
+cp /etc/gitlab/gitlab.rb /etc/gitlab/gitlab.rb.bak
+
+#修改配置文件
+vi /etc/gitlab/gitlab.rb
+
+# 示例：使用 IP 地址
+external_url 'http://192.168.11.66:1010'
+
+# 重新配置（此过程较慢，约5-10分钟）
+sudo gitlab-ctl reconfigure
+
+# 启动所有服务
+sudo gitlab-ctl start
+
+# 查看状态
+sudo gitlab-ctl status
+
+# 查看初始 root 密码（请妥善保存）
+sudo cat /etc/gitlab/initial_root_password
+
+#常用管理命令
+# 启动/停止/重启
+sudo gitlab-ctl start
+sudo gitlab-ctl stop
+sudo gitlab-ctl restart
+
+# 查看日志
+sudo gitlab-ctl tail          # 查看所有日志
+sudo gitlab-ctl tail nginx    # 查看 Nginx 日志
+
+# 检查服务状态
+sudo gitlab-rake gitlab:check
+
+#卸载 GitLab（如需）
+# 停止服务
+#gitlab-ctl stop
+# 卸载包
+#rpm -e gitlab-ce
+# 删除残留文件
+#rm -rf /opt/apps/GitLab
+#rm -rf /var/opt/gitlab
+#rm -rf /etc/gitlab
+
+```
+
+# 部署 ClickHose
+
+## 一键部署脚本
+
+```shell
+
+# 将此脚本保存为：mkdir -p /usr/local/clickhouse && vi /usr/local/clickhouse/deploy_22.3.10.22.sh
+# 然后赋予执行权限：
+# chmod +x /usr/local/clickhouse/deploy_22.3.10.22.sh
+# sudo /usr/local/clickhouse/deploy_22.3.10.22.sh
+
+
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="22.3.10.22"
+REPO_URL="https://packages.clickhouse.com/rpm/clickhouse.repo"
+
+ENABLE_REMOTE_ACCESS="${ENABLE_REMOTE_ACCESS:-1}"
+OPEN_FIREWALL="${OPEN_FIREWALL:-1}"
+
+need_root() {
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "请使用 root 执行：sudo bash $0"
+    exit 1
+  fi
+}
+
+install_repo() {
+  yum install -y yum-utils curl ca-certificates iproute
+
+  yum-config-manager --add-repo "${REPO_URL}"
+  sed -i 's/^gpgcheck=.*/gpgcheck=0/' /etc/yum.repos.d/clickhouse.repo
+
+  yum clean all
+  yum makecache -y
+}
+
+check_existing_version() {
+  if rpm -q clickhouse-server >/dev/null 2>&1; then
+    local installed
+    installed="$(rpm -q --qf '%{VERSION}\n' clickhouse-server)"
+    if [ "${installed}" != "${VERSION}" ]; then
+      echo "检测到已安装 ClickHouse 版本：${installed}"
+      echo "目标版本是：${VERSION}"
+      echo "如需替换版本，请先确认数据兼容性，然后执行："
+      echo "  yum remove -y clickhouse-server clickhouse-client clickhouse-common-static"
+      exit 1
+    fi
+  fi
+}
+
+install_clickhouse() {
+  yum install -y \
+    "clickhouse-common-static-${VERSION}" \
+    "clickhouse-server-${VERSION}" \
+    "clickhouse-client-${VERSION}"
+}
+
+configure_remote_access() {
+  if [ "${ENABLE_REMOTE_ACCESS}" != "1" ]; then
+    return
+  fi
+
+  mkdir -p /etc/clickhouse-server/config.d
+
+cat >/etc/clickhouse-server/config.d/listen_host.xml <<'EOF'
+<clickhouse>
+    <listen_host>0.0.0.0</listen_host>
+</clickhouse>
+EOF
+}
+
+fix_permissions_and_systemd() {
+  id clickhouse >/dev/null 2>&1 || useradd -r -s /sbin/nologin clickhouse
+
+  mkdir -p /var/lib/clickhouse /var/log/clickhouse-server
+  chown -R clickhouse:clickhouse /var/lib/clickhouse /var/log/clickhouse-server
+
+  mkdir -p /etc/systemd/system/clickhouse-server.service.d
+
+cat >/etc/systemd/system/clickhouse-server.service.d/override.conf <<'EOF'
+[Service]
+User=clickhouse
+Group=clickhouse
+LimitNOFILE=262144
+EOF
+
+  systemctl daemon-reload
+}
+
+open_firewall() {
+  if [ "${OPEN_FIREWALL}" != "1" ]; then
+    return
+  fi
+
+  if systemctl is-active --quiet firewalld; then
+    firewall-cmd --permanent --add-port=8123/tcp
+    firewall-cmd --permanent --add-port=9000/tcp
+    firewall-cmd --reload
+  fi
+}
+
+start_and_verify() {
+  systemctl enable clickhouse-server
+  systemctl restart clickhouse-server
+
+  sleep 5
+
+  if ! systemctl is-active --quiet clickhouse-server; then
+    echo "ClickHouse 启动失败，最近日志如下："
+    journalctl -u clickhouse-server -n 120 --no-pager || true
+    exit 1
+  fi
+
+  echo "ClickHouse 服务已启动并设置开机自启。"
+  echo
+
+  clickhouse-client -q "SELECT version()"
+
+  echo
+  systemctl is-enabled clickhouse-server
+
+  echo
+  ss -lntp | grep -E ':(8123|9000)\b' || true
+}
+
+main() {
+  need_root
+  install_repo
+  check_existing_version
+  install_clickhouse
+  configure_remote_access
+  fix_permissions_and_systemd
+  open_firewall
+  start_and_verify
+}
+
+main "$@"
+
+
+```
+
+## 安装完成后验证
+
+```shell
+
+systemctl status clickhouse-server --no-pager
+clickhouse-client -q "SELECT version()"
+ss -lntp | grep -E ':(8123|9000)\b'
+
+```
+
+用户名：default 默认无密码
+
+## 迁移(ck to ck)
+
+```shell
+
+#在 192.168.11.66 目标机器 上执行这一条，把 192.168.11.100 的 dws_hgyyzt_ty 库迁过来，库名不变：
+DB=dws_hgyyzt_ty; SRC=192.168.11.100; DST=192.168.11.66; SRC_USER=default; SRC_PASS=root; DST_USER=default; clickhouse-client --host "$DST" --user "$DST_USER" -q "CREATE DATABASE IF NOT EXISTS ${DB}"; clickhouse-client --host "$SRC" --user "$SRC_USER" --password "$SRC_PASS" -q "SHOW TABLES FROM ${DB}" | while read -r T; do echo "迁移表：${DB}.${T}"; clickhouse-client --host "$SRC" --user "$SRC_USER" --password "$SRC_PASS" -q "SHOW CREATE TABLE ${DB}.\`${T}\`" | clickhouse-client --host "$DST" --user "$DST_USER"; clickhouse-client --host "$DST" --user "$DST_USER" -q "INSERT INTO ${DB}.\`${T}\` SELECT * FROM remote('${SRC}:9000', '${DB}', '${T}', '${SRC_USER}', '${SRC_PASS}')"; done
+#报错执行下面这条：
+DB=dws_hgyyzt_ty; SRC=192.168.11.100; DST=192.168.11.66; SRC_USER=default; SRC_PASS=root; DST_USER=default; clickhouse-client --host "$DST" --user "$DST_USER" -q "CREATE DATABASE IF NOT EXISTS ${DB}"; clickhouse-client --host "$SRC" --user "$SRC_USER" --password "$SRC_PASS" -q "SHOW TABLES FROM ${DB}" | while read -r T; do echo "迁移表：${DB}.${T}"; clickhouse-client --host "$SRC" --user "$SRC_USER" --password "$SRC_PASS" -q "SHOW CREATE TABLE ${DB}.\`${T}\` FORMAT TSVRaw" | clickhouse-client --host "$DST" --user "$DST_USER"; clickhouse-client --host "$DST" --user "$DST_USER" -q "INSERT INTO ${DB}.\`${T}\` SELECT * FROM remote('${SRC}:9000', '${DB}', '${T}', '${SRC_USER}', '${SRC_PASS}')"; done
+#一条命令“普通表迁数据，视图只建结构”
+DB=dws_hgyyzt_ty; SRC=192.168.11.100; DST=192.168.11.66; SRC_USER=default; SRC_PASS=root; DST_USER=default; clickhouse-client --host "$DST" --user "$DST_USER" -q "CREATE DATABASE IF NOT EXISTS ${DB}"; clickhouse-client --host "$SRC" --user "$SRC_USER" --password "$SRC_PASS" -q "SELECT name, engine FROM system.tables WHERE database='${DB}' ORDER BY name FORMAT TSV" | while IFS=$'\t' read -r T E; do echo "迁移对象：${DB}.${T} engine=${E}"; clickhouse-client --host "$SRC" --user "$SRC_USER" --password "$SRC_PASS" -q "SHOW CREATE TABLE ${DB}.\`${T}\` FORMAT TSVRaw" | clickhouse-client --host "$DST" --user "$DST_USER"; case "$E" in View|MaterializedView|Distributed) echo "跳过数据迁移：${T} engine=${E}" ;; *) clickhouse-client --host "$DST" --user "$DST_USER" -q "INSERT INTO ${DB}.\`${T}\` SELECT * FROM remote('${SRC}:9000', '${DB}', '${T}', '${SRC_USER}', '${SRC_PASS}')" ;; esac; done
+# 更稳的迁移命令要跳过视图插入
+DB=dws_hgyyzt_ty; SRC=192.168.11.100; DST=192.168.11.66; SRC_USER=default; SRC_PASS=root; DST_USER=default; clickhouse-client --host "$DST" --user "$DST_USER" -q "CREATE DATABASE IF NOT EXISTS ${DB}"; clickhouse-client --host "$SRC" --user "$SRC_USER" --password "$SRC_PASS" -q "SELECT name, engine FROM system.tables WHERE database='${DB}' ORDER BY name FORMAT TSV" | while IFS=$'\t' read -r T E; do echo "迁移对象：${DB}.${T} engine=${E}"; clickhouse-client --host "$SRC" --user "$SRC_USER" --password "$SRC_PASS" -q "SHOW CREATE TABLE ${DB}.\`${T}\` FORMAT TSVRaw" | clickhouse-client --host "$DST" --user "$DST_USER"; case "$E" in View|MaterializedView|Distributed) echo "跳过数据迁移：${T} engine=${E}" ;; *) clickhouse-client --host "$DST" --user "$DST_USER" -q "INSERT INTO ${DB}.\`${T}\` SELECT * FROM remote('${SRC}:9000', '${DB}', '${T}', '${SRC_USER}', '${SRC_PASS}')" ;; esac; done
+
+#迁移后校验表数量：
+clickhouse-client --host 192.168.11.100 --user default --password root -q "SELECT table, total_rows FROM system.tables WHERE database='dws_hgyyzt_ty' ORDER BY table"
+
+clickhouse-client --host 192.168.11.66 --user default -q "SELECT table, total_rows FROM system.tables WHERE database='dws_hgyyzt_ty' ORDER BY table"
+
+# 删除重来
+clickhouse-client --host 192.168.11.66 --user default -q "DROP DATABASE IF EXISTS dws_hgyyzt_ty"
+```
+
+## 设置密码
+
+```shell
+
+sudo mkdir -p /etc/clickhouse-server/users.d
+sudo tee /etc/clickhouse-server/users.d/default-password.xml >/dev/null <<'EOF'
+<clickhouse>
+    <users>
+        <default>
+            <password>root</password>
+        </default>
+    </users>
+</clickhouse>
+EOF
+sudo systemctl restart clickhouse-server
+
+# 验证
+clickhouse-client --user default --password root -q "SELECT version()"
+
+```
