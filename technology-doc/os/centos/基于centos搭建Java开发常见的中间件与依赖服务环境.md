@@ -1,3 +1,38 @@
+# 日志清理
+在 `192.168.11.66` 上用 root **整段复制执行**。它会清理超过 7 天的指定归档和 `/var/crash` 下的 `vmcore`，并且**仅当 ClickHouse 仍持有已删除的日志时才重启服务**。
+请在允许 ClickHouse 短暂中断查询和写入的窗口运行。
+
+```bash
+(
+  set -e
+  command -v lsof >/dev/null || { echo '缺少 lsof，停止清理'; exit 1; }
+
+  echo '=== 清理前 ==='
+  df -h /
+
+  find /root/logs/rocketmqlogs/otherdays -maxdepth 1 -type f -mtime +7 \
+    \( -name 'pop.*.log' -o -name '*.gz' \) -print -delete
+
+  find /var/log/clickhouse-server -maxdepth 1 -type f -mtime +7 \
+    -name '*.gz' -print -delete
+
+  find /var/crash -xdev -mindepth 2 -maxdepth 2 -type f \
+    -name vmcore -print -delete
+
+  if lsof -nP +aL1 / 2>/dev/null | grep '/var/log/clickhouse-server/.*(deleted)$'; then
+    echo '=== 重启 ClickHouse，释放已删除日志 ==='
+    systemctl restart clickhouse-server
+    systemctl is-active clickhouse-server
+    lsof -nP +aL1 / 2>/dev/null | grep '/var/log/clickhouse-server/' || true
+  fi
+
+  echo '=== 清理后 ==='
+  df -h /
+)
+```
+
+每次运行都会删除匹配的 `vmcore`，包括新生成的转储，并保留 `vmcore-dmesg.txt`。如果正在排查最近一次崩溃，先留存对应转储再运行。
+
 # 基于 centos 搭建 java 开发常见的中间件与依赖服务环境
 
 ## 设置国内源
