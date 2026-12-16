@@ -1374,17 +1374,15 @@ cd /usr/local/xxljob/xxl-job-2.4.1/xxl-job-executor-samples/xxl-job-executor-sam
 sudo tee /etc/systemd/system/xxl_job_admin.service <<EOF
 [Unit]
 Description=XXL-Job Admin Service
-After=network.target mariadb
+After=network.target mariadb.service
 
 [Service]
-Type=forking
+Type=simple
 User=root
 WorkingDirectory=/usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin
 Environment="JAVA_HOME=/usr/local/jdk/openjdk8/jdk8u422-b05"
 ExecStart=/usr/local/maven/apache-maven-3.9.9/bin/mvn spring-boot:run -Dspring-boot.run.arguments=--spring.profiles.active=prod
-ExecStop=/bin/kill -s TERM $MAINPID
-# Restart=on-failure
-StandardOutput=file:/usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log
+StandardOutput=journal
 
 [Install]
 WantedBy=multi-user.target
@@ -1410,18 +1408,19 @@ StandardOutput=file:/usr/local/xxljob/xxl-job-2.4.1/xxl-job-executor-samples/xxl
 WantedBy=multi-user.target
 EOF
 
-sudo touch /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log
-sudo chmod -R 755 /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log
-
 #重新加载systemd配置
 sudo systemctl daemon-reload
-#设置开机启动并启动服务，然后查看服务状态（Active: failed 没所谓）
-sudo systemctl enable xxl_job_admin     && sudo systemctl restart xxl_job_admin     && sudo systemctl status xxl_job_admin
+# 设置调度中心开机自启并启动。首次接管时，先确认并停止手动运行的旧调度中心实例，释放 9997 端口
+sudo systemctl enable xxl_job_admin && sudo systemctl start xxl_job_admin
+sudo systemctl status xxl_job_admin --no-pager
+# 等待应用初始化后访问登录页，预期 HTTP 200
+curl -sS -L -o /dev/null -w 'HTTP %{http_code}\n' http://127.0.0.1:9997/xxl-job-admin/
 # 执行器示例(可选)
 #sudo systemctl enable xxl_job_executor  && sudo systemctl restart xxl_job_executor  && sudo systemctl status xxl_job_executor
 
-#如果启不来，则可手动启动
-cd /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin && nohup /usr/local/maven/apache-maven-3.9.9/bin/mvn spring-boot:run -Dspring-boot.run.arguments=--spring.profiles.active=prod > /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log 2>&1 &
+# 调度中心启动失败时查看日志，修正问题后再重启
+sudo journalctl -u xxl_job_admin -b -n 100 --no-pager
+# sudo systemctl restart xxl_job_admin
 # xxl-job-admin 启动成功后在启动 xxl-job-executor 示例服务，可忽略
 #cd /usr/local/xxljob/xxl-job-2.4.1/xxl-job-executor-samples/xxl-job-executor-sample-springboot  && nohup /usr/local/maven/apache-maven-3.9.9/bin/mvn spring-boot:run -Dspring-boot.run.arguments=--spring.profiles.active=prod > /usr/local/xxljob/xxl-job-2.4.1/xxl-job-executor-samples/xxl-job-executor-sample-springboot/output.log 2>&1 &
 # 检查端口是否监听
@@ -1431,12 +1430,11 @@ ss -tuln | grep -E ':(9876|10909|10911|10912|18080|18180|18081|9997|9998)\b'
 lsof -tiTCP:9998 -sTCP:LISTEN | xargs -r kill -TERM
 # 或
 sudo fuser -k -TERM 9998/tcp
-lsof -tiTCP:9997 -sTCP:LISTEN | xargs -r kill -TERM
-# 或
-sudo fuser -k -TERM 9997/tcp
+# 按需停止调度中心
+# sudo systemctl stop xxl_job_admin
 
 #查看日志
-tail /usr/local/xxljob/xxl-job-2.4.1/xxl-job-admin/output.log -f -n 500
+sudo journalctl -u xxl_job_admin -n 500 -f
 tail /usr/local/xxljob/xxl-job-2.4.1/xxl-job-executor-samples/xxl-job-executor-sample-springboot/output.log -f -n 500
 ```
 
