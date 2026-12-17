@@ -2811,3 +2811,35 @@ sudo systemctl restart clickhouse-server
 clickhouse-client --user default --password root -q "SELECT version()"
 
 ```
+
+
+## 192.168.11.66 存储与 Elasticsearch 巡检（2026-12-17）
+
+本次通过 SSH 和 Elasticsearch 只读接口巡检。服务器主机名为 `javaevn`。本次未修改节点角色、索引副本设置或服务配置，也未执行停服、迁移和清理。
+
+| 检查项 | 实测结果 |
+| --- | --- |
+| 根分区 `/` | 独立 XFS 文件系统 `/dev/mapper/centos-root`，总量 50 GiB，使用 34 GiB，可用 17 GiB，使用率 67% |
+| `/home` 分区 | 独立 XFS 文件系统 `/dev/mapper/centos-home`，总量 65 GiB，使用约 2.2 GiB，可用约 62 GiB |
+| 根分区主要占用 | `/var/lib/clickhouse` 约 8.9 GiB，`/var/lib/mysql` 约 4.5 GiB，`/var/log/clickhouse-server` 约 1.9 GiB。`/var/tmp` 约 2.6 GiB，含 MariaDB 迁移中间文件和回滚材料 |
+| 系统内存 | 巡检时可用内存约 737 MiB，Swap 已使用约 599 MiB |
+| Elasticsearch | 7.17.25，集群 `javaevn-elasticsearchv7.17.25`，HTTP 端口 9200、9201、9202 对应同一集群的三个节点，当前未启用内置认证 |
+| Elasticsearch 数据与日志 | 三个节点的 `path.data`、`path.logs` 均位于 `/home/es/soft/elasticsearchv7.17.25/` 下。节点文件系统统计确认数据目录落在 `/home` 独立分区 |
+| 分片状态 | `yellow`，76 个主分片已启动，9 个监控索引副本未分配。仅 `node2` 有数据角色。分片分配解释返回 `same_shard`，已有主分片的节点无法再承载同一分片副本 |
+
+复查可在 66 本机执行：
+
+```bash
+df -hT / /home
+findmnt -T /home
+du -xhd1 /var/lib /var/log /var/tmp 2>/dev/null | sort -h | tail -22
+curl -fsS 'http://192.168.11.66:9200/_cluster/health'
+curl -fsS 'http://192.168.11.66:9200/_nodes/settings?filter_path=nodes.*.name,nodes.*.roles,nodes.*.settings.path'
+curl -fsS 'http://192.168.11.66:9200/_cluster/allocation/explain'
+```
+
+后续处理应按实际目标确认范围：
+
+- **释放根分区空间**。ES 已落在 `/home`。优先评估 ClickHouse 数据与日志，MariaDB 数据另行评估。迁移前应确认服务实际配置、完整可恢复备份、停机窗口、目录属主和 SELinux 上下文。历史回滚材料先核实保留要求。
+- **恢复 ES 副本分配**。需要第二个可分配副本的数据节点。若要求主机级容错，第二个数据节点应位于独立主机。保留现有索引副本策略。
+- **部署 SeaTunnel**。安装和作业工作目录可放在 `/home`。先评估可用内存和共享 ES 的负载，再运行小批测试作业；当前尚未部署或执行索引构建。
